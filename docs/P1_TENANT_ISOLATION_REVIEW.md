@@ -1,6 +1,6 @@
 # P1 — Revue d'isolation tenant, Clerk et RBAC
 
-**État actuel : préparation logicielle câblée; RLS Production qualifiée au niveau PostgreSQL; runtime applicatif et identité Clerk Production non qualifiés. Aucune route métier n'est ouverte.** Ce document décrit l'état de la PR #2; les tests locaux ne sont pas une preuve d'intégration Production.
+**État actuel : anomalie de portée détectée dans la policy `users` de Neon Production; runtime applicatif et identité Clerk Production non qualifiés. Aucune route métier n'est ouverte.** Les contrôles structurels RLS ne suffisent pas à qualifier cette policy; les tests locaux ne prouvent pas l'état Production.
 
 ## État de sécurité et routes
 
@@ -14,17 +14,18 @@
 
 La migration P1 a été appliquée manuellement sur Neon Production après restauration vérifiée et préflight de cohérence. Les contrôles post-commit ont confirmé :
 
-- **11 tables avec RLS + FORCE RLS**, **11 policies**, et **9 FK composites tenant**. Les tables sont les dix relations canoniques (`organizations`, `users`, `projects`, `suppliers`, `supplier_offers`, `cost_items`, `carbon_items`, `risk_items`, `reference_benchmarks`, `audit_logs`) ainsi que `user_sessions`, table historique absente du baseline local.
-- Le rôle `truetco_app` a été vérifié directement en Production comme `LOGIN`, `NOSUPERUSER`, `NOBYPASSRLS` et non propriétaire des tables. Il dispose des droits DML attendus, sans `TRUNCATE`, `REFERENCES`, `TRIGGER` ni appartenance à un autre rôle.
-- Sans contexte tenant, `truetco_app` ne voit aucune ligne protégée; les contrôles tenant A/B et les écritures cross-tenant négatives ont confirmé l'isolation.
+- **11 tables avec RLS + FORCE RLS**, **11 policies actuellement présentes**, et **9 FK composites tenant VALIDATED**. Les tables sont les dix relations canoniques (`organizations`, `users`, `projects`, `suppliers`, `supplier_offers`, `cost_items`, `carbon_items`, `risk_items`, `reference_benchmarks`, `audit_logs`) ainsi que `user_sessions`, table historique absente du baseline local.
+- Une revue récente a trouvé que la policy `users_tenant_scope` utilise `polcmd = ALL` et inclut la condition de lookup Clerk dans `USING`. Lorsque le GUC organisation est vide et le sujet Clerk correspond, cette policy peut autoriser DELETE/UPDATE selon les privilèges SQL; le `WITH CHECK` ne protège pas DELETE. Aucune opération de suppression réelle n'a été exécutée. Dix policies ordinaires passent la revue fournie; la portée de la policy `users` est **FAIL**.
+- Le rôle `truetco_app` a été vérifié directement en Production comme `LOGIN`, `NOSUPERUSER`, `NOBYPASSRLS` et non propriétaire des tables. Il dispose des droits DML attendus, sans `TRUNCATE`, `REFERENCES`, `TRIGGER` ni appartenance à un autre rôle. Cette preuve n'implique pas que Vercel utilise ce rôle.
+- La correction candidate sépare la policy tenant `FOR ALL` et le lookup Clerk `FOR SELECT`; elle donnera 12 policies attendues au total. Le draft `0004` n'est pas appliqué à Neon.
 
-Ces preuves qualifient Neon/RLS et le rôle lui-même, **pas la connexion réelle de Vercel**. Aucun réglage Neon ou Vercel n'est changé par la PR. Les détails et limites figurent dans [`NEON_RUNTIME_ROLE_QUALIFICATION.md`](./NEON_RUNTIME_ROLE_QUALIFICATION.md) et [`P1_PRODUCTION_PREFLIGHT_2026-11-20.md`](./P1_PRODUCTION_PREFLIGHT_2026-11-20.md).
+La structure RLS et le rôle sont constatés, mais l'isolation Production ne peut pas être qualifiée entièrement avant correction isolée et preuve de la policy `users`. Aucun réglage Neon ou Vercel n'est changé par la PR. Voir [`NEON_RUNTIME_ROLE_QUALIFICATION.md`](./NEON_RUNTIME_ROLE_QUALIFICATION.md) et [`P1_PRODUCTION_PREFLIGHT_2026-11-20.md`](./P1_PRODUCTION_PREFLIGHT_2026-11-20.md).
 
 ## Données historiques et migration
 
-Les deux offres historiques dont `organization_id` est NULL sont conservées et restent invisibles au rôle runtime sous RLS. Aucun backfill ou mapping arbitraire n'a été appliqué. Toute attribution future requiert une source d'autorité et une validation explicite.
+Les deux offres historiques dont `organization_id` est NULL sont toujours présentes et restent invisibles au rôle runtime sous RLS. Les comptes rendus antérieurs indiquent qu'aucun backfill n'a été appliqué, mais la revue catalogue actuelle ne prouve pas l'historique complet des opérations. Aucun mapping arbitraire n'est proposé; toute attribution future requiert une source d'autorité et une validation explicite.
 
-Le fichier [`db/migrations/proposed/0003_p1_tenant_scope.sql.draft`](../db/migrations/proposed/0003_p1_tenant_scope.sql.draft) reste un draft hors du journal Drizzle et des scripts exécutables. La migration a été appliquée manuellement en Production; **la réconciliation contrôlée du journal Drizzle est requise avant toute prochaine migration**. Aucun journal de migrations n'est modifié dans cette PR et aucun runner ne doit réexécuter le draft.
+Le draft `0003_p1_tenant_scope.sql.draft` reste hors du journal Drizzle et des scripts exécutables; il correspond à la migration appliquée manuellement et contient la policy `users` à corriger. Le nouveau draft `0004_users_clerk_lookup_policy.sql.draft` propose uniquement de scinder cette policy; il est non exécutable et n'a pas été appliqué en Production. **La réconciliation contrôlée du journal Drizzle est requise avant toute prochaine migration**; aucun journal n'est modifié et aucun runner ne doit réexécuter ces drafts.
 
 ## Chemin d'identité et contexte SQL préparé
 
@@ -39,4 +40,4 @@ Le fichier [`db/migrations/proposed/0003_p1_tenant_scope.sql.draft`](../db/migra
 - Les tests Clerk utilisent une signature RSA locale et un issuer de test; ils ne qualifient pas une instance Clerk Production.
 - Les checks CI/Preview sont attachés au SHA exact de la tête PR. Une preview n'est pas un déploiement Production et aucun déploiement Production n'est demandé ici.
 
-**Conclusion :** PostgreSQL Production a RLS/FORCE qualifiée sous le rôle dédié non privilégié. Le serveur possède le chemin middleware/pool préparé, mais Vercel runtime et Clerk Production ne sont pas qualifiés. Les routes métier restent fermées; les offres historiques restent non attribuées; la réconciliation du journal précède toute prochaine migration.
+**Conclusion :** les flags RLS/FORCE, les FK composites et le rôle Neon sont attestés, mais la policy Production `users` échoue à la revue de portée et n'a pas été corrigée. Le draft de correction doit être qualifié isolément avant toute proposition de changement Production. Vercel runtime et Clerk Production ne sont pas qualifiés. Les routes métier restent fermées; les offres historiques restent non attribuées; la réconciliation du journal précède toute prochaine migration.

@@ -47,9 +47,16 @@ async function applyTenantCandidate(db: PGlite) {
   for (const statement of statements) await db.exec(statement);
 }
 
+async function applyUsersLookupPolicyFix(db: PGlite) {
+  const candidate = await readSql(new URL('../../db/migrations/proposed/0004_users_clerk_lookup_policy.sql.draft', import.meta.url));
+  const statements = candidate.split('--> statement-breakpoint').map((statement) => statement.trim()).filter(Boolean);
+  for (const statement of statements) await db.exec(statement);
+}
+
 async function createFromTenantCandidate() {
   const db = await createFromP0Baseline();
   await applyTenantCandidate(db);
+  await applyUsersLookupPolicyFix(db);
   return db;
 }
 
@@ -182,6 +189,8 @@ test('PostgreSQL 18 creates the SQL snapshot idempotently and enforces keys, che
     );
     assert.equal(rls.rows.length, applicationTables.length, 'every application table must be present in the RLS catalog');
     assert.ok(rls.rows.every((table) => table.enabled === true && table.forced === true), 'RLS must be ENABLED and FORCED on all ten application tables');
+    const policyCount = (await db.query<Record<string, unknown>>("SELECT count(*)::int AS count FROM pg_policies WHERE schemaname = 'public'")).rows[0].count;
+    assert.equal(policyCount, applicationTables.length + 1, 'the canonical ten-table schema has two policies on users: tenant CRUD and Clerk SELECT lookup');
     const tenantColumns = await db.query<Record<string, unknown>>(
       `SELECT table_name, is_nullable FROM information_schema.columns
        WHERE table_schema = 'public' AND column_name = 'organization_id'
@@ -404,11 +413,63 @@ test('tenant RLS isolates A/B CRUD and relations as a LOGIN NOBYPASSRLS non-owne
   }
 });
 
-test('0003 remains a non-executable draft, preserves historical NULLs, and RLS hides them from a LOGIN NOBYPASSRLS role', async () => {
+test('Clerk pre-resolution policy is SELECT-only and cannot UPDATE or DELETE users without tenant context', async () => {
+  const db = await createFromDdl();
+  try {
+    const organization = (await db.query<Record<string, unknown>>("INSERT INTO organizations (name) VALUES ('Policy test org') RETURNING id")).rows[0].id as string;
+    const clerkUser = (await db.query<Record<string, unknown>>(
+      "INSERT INTO users (organization_id, email, full_name, clerk_id, role) VALUES ($1, 'clerk-a@example.invalid', 'Clerk A', 'clerk-a', 'acheteur') RETURNING id",
+      [organization],
+    )).rows[0].id as string;
+    const otherUser = (await db.query<Record<string, unknown>>(
+      "INSERT INTO users (organization_id, email, full_name, clerk_id, role) VALUES ($1, 'clerk-b@example.invalid', 'Clerk B', 'clerk-b', 'acheteur') RETURNING id",
+      [organization],
+    )).rows[0].id as string;
+
+    const policyCommands = (await db.query<Record<string, unknown>>(
+      `SELECT policyname, cmd FROM pg_policies
+       WHERE schemaname = 'public' AND tablename = 'users'
+       ORDER BY policyname`,
+    )).rows;
+    assert.deepEqual(policyCommands, [
+      { policyname: 'users_clerk_lookup', cmd: 'SELECT' },
+      { policyname: 'users_tenant_scope', cmd: 'ALL' },
+    ]);
+
+    await db.exec(`CREATE ROLE p1_users_policy_reader LOGIN NOSUPERUSER NOBYPASSRLS;
+      GRANT SELECT, INSERT, UPDATE, DELETE ON users TO p1_users_policy_reader;
+      SET SESSION AUTHORIZATION p1_users_policy_reader`);
+    await db.exec('BEGIN');
+    await db.query("SELECT set_config('true_tco.organization_id', '', true), set_config('true_tco.clerk_user_id', 'clerk-a', true)");
+    assert.equal((await db.query<Record<string, unknown>>('SELECT count(*)::int AS count FROM users WHERE id = $1', [clerkUser])).rows[0].count, 1,
+      'pre-resolution may read the matching Clerk user');
+    assert.equal((await db.query<Record<string, unknown>>('SELECT count(*)::int AS count FROM users WHERE id = $1', [otherUser])).rows[0].count, 0,
+      'pre-resolution must not read another user');
+    assert.equal((await db.query<Record<string, unknown>>('DELETE FROM users WHERE id = $1 RETURNING id', [clerkUser])).rows.length, 0,
+      'the Clerk lookup exception must not authorize DELETE');
+    assert.equal((await db.query<Record<string, unknown>>('UPDATE users SET full_name = $1 WHERE id = $2 RETURNING id', ['forged update', clerkUser])).rows.length, 0,
+      'the Clerk lookup exception must not authorize UPDATE');
+    await db.exec('SAVEPOINT denied_insert');
+    await assert.rejects(
+      db.query("INSERT INTO users (organization_id, email, full_name, role) VALUES ($1, 'forged@example.invalid', 'Forged', 'acheteur')", [organization]),
+      /row-level security policy/,
+      'INSERT without tenant context must be denied',
+    );
+    await db.exec('ROLLBACK TO SAVEPOINT denied_insert');
+    await db.exec('RELEASE SAVEPOINT denied_insert');
+    await db.exec('COMMIT');
+  } finally {
+    await db.close();
+  }
+});
+
+test('proposed P1 drafts remain non-executable, preserve historical NULLs, and RLS hides them from a LOGIN NOBYPASSRLS role', async () => {
   const executableEntries = await readdir(migrationDir);
   assert.equal(executableEntries.includes('0003_p1_tenant_scope.sql.draft'), false);
+  assert.equal(executableEntries.includes('0004_users_clerk_lookup_policy.sql.draft'), false);
   const journal = JSON.parse(await readFile(new URL('../../drizzle/migrations/meta/_journal.json', import.meta.url), 'utf8')) as { entries: Array<{ tag: string }> };
   assert.equal(journal.entries.some((entry) => entry.tag.includes('0003_p1_tenant_scope')), false);
+  assert.equal(journal.entries.some((entry) => entry.tag.includes('0004_users_clerk_lookup_policy')), false);
 
   const db = await createFromP0Baseline();
   try {
@@ -416,6 +477,7 @@ test('0003 remains a non-executable draft, preserves historical NULLs, and RLS h
     await db.query("UPDATE users SET clerk_id = 'clerk-legacy' WHERE id = $1", [fixture.user]);
     await db.query("INSERT INTO cost_items (offer_id, category, label, amount, unit, source_name, source_type, confidence_level) VALUES ($1, 'purchase', 'Legacy child', 1, 'unit', 'fixture', 'estimee', 50)", [fixture.offer]);
     await applyTenantCandidate(db);
+    await applyUsersLookupPolicyFix(db);
 
     assert.equal((await db.query<Record<string, unknown>>('SELECT organization_id FROM supplier_offers WHERE id = $1', [fixture.offer])).rows[0].organization_id, null, 'the draft must not guess/backfill historical offer tenant IDs');
     assert.equal((await db.query<Record<string, unknown>>('SELECT organization_id FROM cost_items WHERE offer_id = $1', [fixture.offer])).rows[0].organization_id, null, 'historical children remain NULL until a reviewed mapping exists');

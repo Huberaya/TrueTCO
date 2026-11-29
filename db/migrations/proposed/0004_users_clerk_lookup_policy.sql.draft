@@ -1,0 +1,24 @@
+-- Proposed correction for the users RLS policy deployed manually in P1.
+-- Keep this file outside executable migration directories and the Drizzle journal.
+-- DO NOT apply to Production without separate approval and a tested rollback plan.
+-- Split ordinary tenant CRUD from the pre-resolution Clerk lookup so the lookup
+-- exception is SELECT-only; DELETE/UPDATE/INSERT require an organization GUC.
+BEGIN;
+--> statement-breakpoint
+DROP POLICY IF EXISTS users_clerk_lookup ON public.users;
+--> statement-breakpoint
+DROP POLICY IF EXISTS users_tenant_scope ON public.users;
+--> statement-breakpoint
+CREATE POLICY users_tenant_scope ON public.users
+  FOR ALL
+  USING (organization_id = NULLIF(current_setting('true_tco.organization_id', true), '')::uuid)
+  WITH CHECK (organization_id = NULLIF(current_setting('true_tco.organization_id', true), '')::uuid);
+--> statement-breakpoint
+CREATE POLICY users_clerk_lookup ON public.users
+  FOR SELECT
+  USING (
+    NULLIF(current_setting('true_tco.organization_id', true), '') IS NULL
+    AND clerk_id = NULLIF(current_setting('true_tco.clerk_user_id', true), '')
+  );
+--> statement-breakpoint
+COMMIT;

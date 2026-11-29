@@ -328,14 +328,18 @@ CREATE POLICY organizations_tenant_scope ON organizations
     USING (id = NULLIF(current_setting('true_tco.organization_id', true), '')::uuid)
     WITH CHECK (id = NULLIF(current_setting('true_tco.organization_id', true), '')::uuid);
 
+DROP POLICY IF EXISTS users_clerk_lookup ON users;
 DROP POLICY IF EXISTS users_tenant_scope ON users;
 CREATE POLICY users_tenant_scope ON users
-    USING (
-        organization_id = NULLIF(current_setting('true_tco.organization_id', true), '')::uuid
-        OR (NULLIF(current_setting('true_tco.organization_id', true), '') IS NULL
-            AND clerk_id = NULLIF(current_setting('true_tco.clerk_user_id', true), ''))
-    )
+    FOR ALL
+    USING (organization_id = NULLIF(current_setting('true_tco.organization_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('true_tco.organization_id', true), '')::uuid);
+CREATE POLICY users_clerk_lookup ON users
+    FOR SELECT
+    USING (
+        NULLIF(current_setting('true_tco.organization_id', true), '') IS NULL
+        AND clerk_id = NULLIF(current_setting('true_tco.clerk_user_id', true), '')
+    );
 
 DROP POLICY IF EXISTS tenant_scope ON projects;
 CREATE POLICY tenant_scope ON projects
