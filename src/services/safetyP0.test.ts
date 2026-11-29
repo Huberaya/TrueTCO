@@ -164,7 +164,7 @@ test('shared app stack only registers health after Clerk verification and the gl
   assert.doesNotMatch(application + server, /app\.(?:get|post|put|patch|delete|all)\('\/api\/(?!health)/);
   assert.match(gate, /req\.path === '\/health'/);
   assert.match(gate, /status\(503\)/);
-  assert.match(gate, /authentification et autorisations serveur non configurées/);
+  assert.match(gate, /identité, runtime et isolation tenant en attente de qualification/);
 });
 
 test('client auth state is always disconnected and contains no token or identity cache', async () => {

@@ -42,8 +42,8 @@ export const createApplication = (options: ApplicationOptions = {}) => {
   const clerk = options.clerkMiddleware ?? createClerkSessionMiddleware();
   const gate = options.apiGate ?? createFailClosedApiGate();
 
-  app.use(express.json({ limit: '10mb' }));
-
+  // Detect API-prefix variants before body parsing so malformed/large unauthenticated
+  // API requests cannot bypass Clerk and the fail-closed gate via parser errors.
   // Encoded API-prefix variants run the same Clerk → tenant → gate chain.
   app.use((req, res, next) => {
     if (!isNonCanonicalApiPath(req.originalUrl)) return next();
@@ -61,6 +61,10 @@ export const createApplication = (options: ApplicationOptions = {}) => {
   if (options.tenantIdentityMiddleware) app.use('/api', options.tenantIdentityMiddleware);
   app.use('/api', gate);
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
+
+  // Body parsing is intentionally downstream of the API auth/tenant/gate chain.
+  // Protected routes must authenticate before any business payload is parsed.
+  app.use(express.json({ limit: '10mb' }));
 
   if (options.afterApiMiddleware) app.use(options.afterApiMiddleware);
   return app;

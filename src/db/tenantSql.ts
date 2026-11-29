@@ -19,7 +19,7 @@ export interface TenantSqlPool {
 
 /**
  * Explicit adapter only. It does not read process.env or connect until a caller
- * invokes connect(); production wiring is intentionally not enabled by P1.
+ * invokes connect(); production configuration is supplied by the runtime adapter.
  */
 export const createNeonTenantSqlPool = (connectionString: string): TenantSqlPool => {
   const pool = new Pool({ connectionString });

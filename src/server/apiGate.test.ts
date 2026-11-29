@@ -62,7 +62,7 @@ test('production app factory is mounted before every Vite/static fallback and re
   assert.doesNotMatch(serverSource, /app\.(?:get|post|put|patch|delete|all)\(\s*['"]\/api\//, 'the server entry point must not add API routes after the gate');
 });
 
-test('optional tenant middleware runs after Clerk and before the unchanged fail-closed gate', async () => {
+test('optional tenant middleware runs after Clerk and before the global fail-closed gate', async () => {
   const order: string[] = [];
   const app = createApplication({
     clerkMiddleware: (_req, _res, next) => { order.push('clerk'); next(); },
@@ -77,6 +77,34 @@ test('optional tenant middleware runs after Clerk and before the unchanged fail-
     const response = await fetch(`http://127.0.0.1:${address.port}/api/projects`);
     assert.equal(response.status, 503);
     assert.deepEqual(order, ['clerk', 'tenant', 'gate']);
+  } finally {
+    server.close();
+    await once(server, 'close');
+  }
+});
+
+test('malformed API JSON is rejected by the auth and fail-closed stack before body parsing', async () => {
+  const order: string[] = [];
+  const app = createApplication({
+    clerkMiddleware: (_req, _res, next) => { order.push('clerk'); next(); },
+    tenantIdentityMiddleware: (_req, _res, next) => { order.push('tenant'); next(); },
+    apiGate: (req, res, next) => { order.push('gate'); return createFailClosedApiGate()(req, res, next); },
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  try {
+    for (const path of ['/api/projects', '/%61pi/projects']) {
+      order.length = 0;
+      const response: Response = await fetch(`http://127.0.0.1:${address.port}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{malformed',
+      });
+      assert.equal(response.status, 503, `${path} must fail closed before parsing invalid JSON`);
+      assert.deepEqual(order, ['clerk', 'tenant', 'gate']);
+    }
   } finally {
     server.close();
     await once(server, 'close');
