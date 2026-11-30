@@ -17,7 +17,9 @@ La policy Production `users_tenant_scope` est `polcmd = '*'` (ALL). Son `USING` 
 
 La policy Production actuelle ne doit donc pas être qualifiée comme entièrement sûre. Le nombre observé est **11 policies actuelles**; une séparation correcte en policy tenant `FOR ALL` et lookup Clerk `FOR SELECT` donnera **12 policies attendues** (deux pour `users`, une pour chacune des dix autres tables).
 
-Un draft local proposé, `db/migrations/proposed/0004_users_clerk_lookup_policy.sql.draft`, sépare ces droits et reste hors du répertoire exécutable et du journal Drizzle. Il n'a **pas** été appliqué à Neon et n'autorise aucune modification de Production. Sa qualification locale par PGlite ne remplacera pas un test sur une branche Neon isolée avant toute proposition de correction Production.
+Le draft `db/migrations/proposed/0004_users_clerk_lookup_policy.sql.draft` sépare ces droits et reste hors du répertoire exécutable et du journal Drizzle. Selon le compte rendu transmis par l'utilisateur depuis une autre session, il a été appliqué puis testé sur une branche Neon isolée, avec le rôle `truetco_app` existant et des données synthétiques; la syntaxe, le lookup SELECT, les refus d'écriture sans tenant et le CRUD avec tenant ont passé. Les données synthétiques ont été supprimées; la branche de qualification a été conservée. Ce compte rendu n'a pas été vérifié indépendamment par cette session et **ne constitue pas une application à Production**.
+
+La revue du SQL confirme que le draft ne touche qu'aux deux policies nommées, dans une transaction, sans changer rôles, GRANT, données, RLS/FORCE ou journal Drizzle. Avant toute opération Production autorisée séparément, il faudra relire l'état réel des policies, faire un préflight et préparer une validation post-commit. Le draft inclut un rollback post-commit fail-closed qui supprime l'exception Clerk et conserve seulement le CRUD tenant. **Ne pas restaurer l'ancienne expression `FOR ALL` de 0003**, car elle réintroduirait le risque.
 
 ## Migration et journal Drizzle
 
@@ -34,6 +36,6 @@ La recherche catalogue fournie n'a trouvé aucun journal Drizzle dans les schém
 
 ## Limites et conclusion
 
-Les tests PGlite/PostgreSQL locaux vérifient le schéma et le candidat corrigé; ils ne prouvent pas l'état Vercel et ne remplacent pas la validation de la correction sur une branche Neon isolée. Clerk Production/JWT réel et le parcours Vercel → Neon restent non qualifiés.
+Les tests PGlite/PostgreSQL locaux et le compte rendu utilisateur des essais isolés portent sur le comportement SQL; ce dernier n'a pas été reproduit indépendamment ici. Aucun de ces éléments ne prouve l'état Vercel ni n'autorise un changement Production. Clerk Production/JWT réel et le parcours Vercel → Neon restent non qualifiés.
 
 **Décision : routes métier fermées.** Avant toute ouverture, corriger et tester la policy `users` sur une branche Neon isolée, établir la connexion runtime réelle sous `truetco_app`, qualifier Clerk et réconcilier le journal avant toute prochaine migration. Aucune modification Neon/Vercel, aucun secret ni aucune donnée métier n'ont été manipulés dans cette PR.
