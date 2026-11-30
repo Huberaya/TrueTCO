@@ -413,10 +413,11 @@ test('tenant RLS isolates A/B CRUD and relations as a LOGIN NOBYPASSRLS non-owne
   }
 });
 
-test('Clerk pre-resolution policy is SELECT-only and cannot UPDATE or DELETE users without tenant context', async () => {
+test('Clerk pre-resolution is SELECT-only, tenant users CRUD works, and cross-tenant UPDATE is denied', async () => {
   const db = await createFromDdl();
   try {
     const organization = (await db.query<Record<string, unknown>>("INSERT INTO organizations (name) VALUES ('Policy test org') RETURNING id")).rows[0].id as string;
+    const otherOrganization = (await db.query<Record<string, unknown>>("INSERT INTO organizations (name) VALUES ('Other policy test org') RETURNING id")).rows[0].id as string;
     const clerkUser = (await db.query<Record<string, unknown>>(
       "INSERT INTO users (organization_id, email, full_name, clerk_id, role) VALUES ($1, 'clerk-a@example.invalid', 'Clerk A', 'clerk-a', 'acheteur') RETURNING id",
       [organization],
@@ -457,6 +458,32 @@ test('Clerk pre-resolution policy is SELECT-only and cannot UPDATE or DELETE use
     );
     await db.exec('ROLLBACK TO SAVEPOINT denied_insert');
     await db.exec('RELEASE SAVEPOINT denied_insert');
+
+    await db.query(
+      "SELECT set_config('true_tco.organization_id', $1, true), set_config('true_tco.clerk_user_id', '', true)",
+      [organization],
+    );
+    const tenantCrudUser = (await db.query<Record<string, unknown>>(
+      "INSERT INTO users (organization_id, email, full_name, role) VALUES ($1, 'tenant-crud@example.invalid', 'Tenant CRUD', 'acheteur') RETURNING id",
+      [organization],
+    )).rows[0].id as string;
+    assert.equal((await db.query<Record<string, unknown>>('SELECT count(*)::int AS count FROM users WHERE id = $1', [tenantCrudUser])).rows[0].count, 1,
+      'tenant context must permit a scoped user INSERT and SELECT');
+    assert.equal((await db.query<Record<string, unknown>>('UPDATE users SET full_name = $1 WHERE id = $2 RETURNING id', ['Tenant CRUD updated', tenantCrudUser])).rows.length, 1,
+      'tenant context must permit a scoped user UPDATE');
+    assert.equal((await db.query<Record<string, unknown>>('DELETE FROM users WHERE id = $1 RETURNING id', [tenantCrudUser])).rows.length, 1,
+      'tenant context must permit a scoped user DELETE');
+
+    await db.exec('SAVEPOINT denied_tenant_transfer');
+    await assert.rejects(
+      db.query('UPDATE users SET organization_id = $1 WHERE id = $2 RETURNING id', [otherOrganization, clerkUser]),
+      /row-level security policy/,
+      'a user UPDATE must not transfer a row into another tenant',
+    );
+    await db.exec('ROLLBACK TO SAVEPOINT denied_tenant_transfer');
+    await db.exec('RELEASE SAVEPOINT denied_tenant_transfer');
+    assert.equal((await db.query<Record<string, unknown>>('SELECT organization_id FROM users WHERE id = $1', [clerkUser])).rows[0].organization_id, organization,
+      'the rejected transfer must leave the original tenant unchanged');
     await db.exec('COMMIT');
   } finally {
     await db.close();

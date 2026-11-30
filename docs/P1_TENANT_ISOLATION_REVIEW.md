@@ -1,6 +1,6 @@
 # P1 — Revue d'isolation tenant, Clerk et RBAC
 
-**État actuel : anomalie de portée détectée dans la policy `users` de Neon Production; runtime applicatif et identité Clerk Production non qualifiés. Aucune route métier n'est ouverte.** Les contrôles structurels RLS ne suffisent pas à qualifier cette policy; les tests locaux ne prouvent pas l'état Production.
+**État rapporté : correction de la policy `users` appliquée en Neon Production et post-check catalogue PASS selon un compte rendu utilisateur; runtime applicatif et identité Clerk Production restent non qualifiés. Aucune route métier n'est ouverte.** Cette preuve Production n'a pas été vérifiée indépendamment dans cette session.
 
 ## État de sécurité et routes
 
@@ -14,18 +14,19 @@
 
 La migration P1 a été appliquée manuellement sur Neon Production après restauration vérifiée et préflight de cohérence. Les contrôles post-commit ont confirmé :
 
-- **11 tables avec RLS + FORCE RLS**, **11 policies actuellement présentes**, et **9 FK composites tenant VALIDATED**. Les tables sont les dix relations canoniques (`organizations`, `users`, `projects`, `suppliers`, `supplier_offers`, `cost_items`, `carbon_items`, `risk_items`, `reference_benchmarks`, `audit_logs`) ainsi que `user_sessions`, table historique absente du baseline local.
-- Une revue récente a trouvé que la policy `users_tenant_scope` utilise `polcmd = ALL` et inclut la condition de lookup Clerk dans `USING`. Lorsque le GUC organisation est vide et le sujet Clerk correspond, cette policy peut autoriser DELETE/UPDATE selon les privilèges SQL; le `WITH CHECK` ne protège pas DELETE. Aucune opération de suppression réelle n'a été exécutée. Dix policies ordinaires passent la revue fournie; la portée de la policy `users` est **FAIL**.
-- Le rôle `truetco_app` a été vérifié directement en Production comme `LOGIN`, `NOSUPERUSER`, `NOBYPASSRLS` et non propriétaire des tables. Il dispose des droits DML attendus, sans `TRUNCATE`, `REFERENCES`, `TRIGGER` ni appartenance à un autre rôle. Cette preuve n'implique pas que Vercel utilise ce rôle.
-- La correction candidate sépare la policy tenant `FOR ALL` et le lookup Clerk `FOR SELECT`; elle donnera 12 policies attendues au total. Selon un compte rendu fourni par l'utilisateur, le draft `0004` a passé des tests syntaxiques et fonctionnels avec données synthétiques sur une branche Neon isolée, y compris le lookup du sujet, les refus sans tenant et le CRUD tenant. Les données ont été nettoyées et la branche conservée. Ce résultat est rapporté, non reproduit indépendamment ici; le draft n'est pas appliqué en Production.
+- **11 tables avec RLS + FORCE RLS**, **11 policies dans le constat pré-correction**, et **9 FK composites tenant VALIDATED**. Les tables sont les dix relations canoniques (`organizations`, `users`, `projects`, `suppliers`, `supplier_offers`, `cost_items`, `carbon_items`, `risk_items`, `reference_benchmarks`, `audit_logs`) ainsi que `user_sessions`, table historique absente du baseline local.
+- La revue pré-correction a trouvé `users_tenant_scope` en `ALL`, avec l'exception Clerk dans `USING`; cela ouvrait une capacité de mutation sans contexte tenant. Aucun DELETE réel n'a été exécuté.
+- Selon le compte rendu utilisateur reçu depuis une autre session, le draft exact `0004` a ensuite été appliqué à Neon Production dans une transaction unique. Les catalogues confirment deux policies `users`: tenant CRUD `FOR ALL` et lookup Clerk `FOR SELECT`; RLS/FORCE restent actives. Le contrôle rapporté est catalog-only, sans DML ni consultation de lignes.
+- Le rôle `truetco_app` est rapporté inchangé (`LOGIN`, `NOSUPERUSER`, `NOBYPASSRLS`, non propriétaire) avec les mêmes privilèges DML et sans `TRUNCATE`. Cette preuve n'implique pas que Vercel utilise ce rôle.
+- Le rapport ne donne pas un nouveau décompte global des policies; 12 au total sont attendues si les dix autres policies sont inchangées. L'opération Production et son post-check ne sont pas reproduits indépendamment ici.
 
-La structure RLS et le rôle sont constatés, mais l'isolation Production ne peut pas être qualifiée entièrement avant correction en Production et revalidation après application autorisée. Aucun réglage Neon ou Vercel n'est changé par la PR. Voir [`NEON_RUNTIME_ROLE_QUALIFICATION.md`](./NEON_RUNTIME_ROLE_QUALIFICATION.md) et [`P1_PRODUCTION_PREFLIGHT_2026-11-20.md`](./P1_PRODUCTION_PREFLIGHT_2026-11-20.md).
+La capacité ouverte par l'ancienne définition est rapportée corrigée. Aucune route métier n'est ouverte; runtime Vercel et Clerk Production restent non qualifiés. La correction a été effectuée manuellement hors du code de cette PR; aucun réglage Vercel n'est changé par la PR. Voir [`NEON_RUNTIME_ROLE_QUALIFICATION.md`](./NEON_RUNTIME_ROLE_QUALIFICATION.md) et [`P1_PRODUCTION_PREFLIGHT_2026-11-20.md`](./P1_PRODUCTION_PREFLIGHT_2026-11-20.md).
 
 ## Données historiques et migration
 
 Les deux offres historiques dont `organization_id` est NULL sont toujours présentes et restent invisibles au rôle runtime sous RLS. Les comptes rendus antérieurs indiquent qu'aucun backfill n'a été appliqué, mais la revue catalogue actuelle ne prouve pas l'historique complet des opérations. Aucun mapping arbitraire n'est proposé; toute attribution future requiert une source d'autorité et une validation explicite.
 
-Le draft `0003_p1_tenant_scope.sql.draft` reste hors du journal Drizzle et des scripts exécutables; il correspond à la migration appliquée manuellement et contient la policy `users` à corriger. Le nouveau draft `0004_users_clerk_lookup_policy.sql.draft` propose uniquement de scinder cette policy; il est non exécutable et n'a pas été appliqué en Production. **La réconciliation contrôlée du journal Drizzle est requise avant toute prochaine migration**; aucun journal n'est modifié et aucun runner ne doit réexécuter ces drafts.
+Le draft `0003_p1_tenant_scope.sql.draft` reste hors du journal Drizzle et des scripts exécutables; il contient la définition historique de la policy `users` qui a été corrigée séparément. Le draft `0004_users_clerk_lookup_policy.sql.draft`, toujours non exécutable et hors journal, a été appliqué manuellement en Production selon le compte rendu reçu. **La réconciliation contrôlée du journal Drizzle est requise avant toute prochaine migration**; aucun journal n'est modifié et aucun runner ne doit rejouer ces drafts.
 
 ## Chemin d'identité et contexte SQL préparé
 
@@ -40,4 +41,4 @@ Le draft `0003_p1_tenant_scope.sql.draft` reste hors du journal Drizzle et des s
 - Les tests Clerk utilisent une signature RSA locale et un issuer de test; ils ne qualifient pas une instance Clerk Production.
 - Les checks CI/Preview sont attachés au SHA exact de la tête PR. Une preview n'est pas un déploiement Production et aucun déploiement Production n'est demandé ici.
 
-**Conclusion :** les flags RLS/FORCE, les FK composites et le rôle Neon sont attestés, mais la policy Production `users` échoue à la revue de portée et n'a pas été corrigée. Le draft de correction doit être qualifié isolément avant toute proposition de changement Production. Vercel runtime et Clerk Production ne sont pas qualifiés. Les routes métier restent fermées; les offres historiques restent non attribuées; la réconciliation du journal précède toute prochaine migration.
+**Conclusion :** selon un compte rendu utilisateur, la policy Production `users` est corrigée et son post-check catalogue passe; cette preuve n'a pas été reproduite indépendamment ici et aucun test DML n'a été exécuté en Production. Vercel runtime et Clerk Production restent non qualifiés. Les routes métier restent fermées; les offres historiques restent non attribuées; la réconciliation du journal précède toute prochaine migration.
